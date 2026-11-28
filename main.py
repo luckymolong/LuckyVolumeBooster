@@ -22,7 +22,7 @@ def run_selfcheck() -> int:
     lines: list[str] = []
     try:
         from core.audio_core import AudioEngine
-        from core import apo_install
+        from core import apo_embed
         from core.eq_apo import EqualizerAPO
         from core.video_core import find_ffmpeg
         from core.window_core import enum_visible_windows
@@ -39,14 +39,18 @@ def run_selfcheck() -> int:
         lines.append(f"master      = {engine.get_master_volume() * 100:.1f}%")
         lines.append(f"ffmpeg      = {find_ffmpeg()}")
         lines.append(f"eq_apo      = {EqualizerAPO().status_text}")
-        bundle = apo_install.bundle_path()
         lines.append(
-            "apo_bundle  = "
-            + (f"{bundle.name} ({bundle.stat().st_size / 1024 / 1024:.1f} MB)" if bundle else "MISSING")
+            "apo_impl    = "
+            + (f"OK ({len(apo_embed.PAYLOAD_FILES)} files, {apo_embed.payload_size_mb():.1f} MB)"
+               if apo_embed.payload_ready() else "INCOMPLETE")
+        )
+        lines.append(
+            "apo_registered = "
+            + ("OK (CLSID -> APO DLL)" if apo_embed.is_installed() else "NOT REGISTERED")
         )
         lines.append(
             "apo_device  = "
-            f"已启用设备 {len(apo_install.enabled_devices())} 个，在用 {apo_install.active_device_count()} 个"
+            f"已挂载设备 {len(apo_embed.enabled_devices())} 个，在用 {apo_embed.active_device_count()} 个"
         )
         win = MainWindow()
         win.show()
@@ -78,6 +82,13 @@ def run_selfcheck() -> int:
 
 
 def main() -> int:
+    # 提权后的隐藏入口：只执行 APO 注册计划，不创建窗口、不进事件循环。
+    if "--apo-apply" in sys.argv:
+        from core.apo_embed import run_apply_cli
+
+        idx = sys.argv.index("--apo-apply")
+        plan = sys.argv[idx + 1] if idx + 1 < len(sys.argv) else ""
+        return run_apply_cli(plan)
     if "--selfcheck" in sys.argv:
         return run_selfcheck()
     try:

@@ -34,10 +34,14 @@
 - 手动 0–24 dB 或自动归一化到 −1 dB，限幅器防削波
 - 视频流直接拷贝不重编码、画质无损；进度条基于 ffmpeg `out_time` 精确显示，可中途取消
 
-### 5. Equalizer APO 超频增益（一键安装，无需另行下载）
-- 程序内置 Equalizer APO 1.4.2 官方安装包（SHA-256 与 SourceForge 发布页一致），「超频增益」卡片里一键静默安装，只需在 UAC 窗口点一次“是”
-- 自动区分三种状态：未安装 → 一键安装；已装但没设备挂上滤镜 → 打开官方设备选择器；就绪 → 直接调 Preamp
-- 只写 config.txt 且自动备份，不改注册表；安装后需重启一次电脑让驱动挂上滤波器
+### 5. Equalizer APO 超频增益（内置实现代码，直接注册）
+- 内置的是 Equalizer APO 1.4.2 的**官方未修改实现文件**（`EqualizerAPO.dll` + 运行依赖 + 配置模板，约 6.2 MB），**不是安装包、没有安装向导**
+- 「注入内置 APO 实现」由 `core/apo_embed.py` 里的 Python 代码用 `winreg` 直接写 COM CLSID 注册、播放设备 `FxProperties` 的 `,5`/`,7` 挂载与 `Child APOs` 配置，只需在 UAC 点一次“是”，无需下载、无需重启安装程序
+- 自动区分三种状态：未注入 → 注入；已注册但没设备挂载 → 重新注入；就绪 → 直接调 Preamp
+- 原注册表值自动备份，「卸载注册」一键还原；注入后需重启一次电脑，音频引擎才会加载 APO
+- 之后只写 `config.txt` 的 Preamp 行（自动备份原文件），APO 会自动热重载
+
+> 技术边界：Windows 的 APO 必须由音频引擎加载，用户态程序拿不到全局输出 PCM 流，因此不存在「在自己进程里直接调用 DLL 对系统声音做实时增益」的做法。本项目做到的「直接」是：实现文件内置、注册/挂载/卸载/配置全部由本程序代码直接完成，不经过任何第三方安装程序。
 
 ## 一个诚实的技术说明
 
@@ -86,7 +90,7 @@ VolumeBooster/
 │   ├── audio_core.py     # WASAPI 会话枚举 / 音量 / 静音 / 电平 / 主音量
 │   ├── window_core.py    # 桌面窗口枚举与窗口→音频会话匹配
 │   ├── video_core.py     # ffmpeg 探测 / 增益命令构建 / 进度解析
-│   ├── apo_install.py    # 内置 Equalizer APO 静默安装 / 设备启用检测 / UAC 提权
+│   ├── apo_embed.py      # 内置 APO 实现：注册表注册 / 设备挂载 / 备份还原 / 提权
 │   └── eq_apo.py         # Equalizer APO 检测与 Preamp 配置写入
 ├── ui/
 │   ├── theme.py          # 三套主题（设计令牌 + 动态 QSS，WCAG 对比度自检）
@@ -94,6 +98,7 @@ VolumeBooster/
 │   ├── splash.py         # 启动动画
 │   └── main_window.py    # 主窗口与五个页面
 └── assets/
+    ├── apo/              # Equalizer APO 官方实现文件（DLL + 依赖 + config 模板）
     ├── avatar.jpg        # 作者头像（启动动画与侧栏 LOGO）
     └── icon.ico          # 程序图标
 ```
@@ -106,7 +111,7 @@ VolumeBooster/
 
 | 组件 | 用途 | 许可证 |
 |---|---|---|
-| [Equalizer APO 1.4.2](https://sourceforge.net/projects/equalizerapo/) | 驱动层 Preamp（`assets/EqualizerAPO-x64-1.4.2.exe`，未修改的官方安装包） | GPL-2.0，源码见其项目主页 |
+| [Equalizer APO 1.4.2](https://sourceforge.net/projects/equalizerapo/) | 驱动层 Preamp（`assets/apo/` 下 10 个官方未修改实现文件） | GPL-2.0，源码见其项目主页 |
 | ffmpeg（`imageio-ffmpeg` 附带） | 文件级 dB 增益 | LGPL-2.1 / GPL（按其构建配置） |
 
 详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

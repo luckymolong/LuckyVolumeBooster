@@ -117,7 +117,7 @@ def main() -> int:
 
     real_eq = win.eqapo
     for fake, want_install, want_slider in (
-        (_FakeAPO(False, False, "未安装 · 内置官方安装包"), True, False),
+        (_FakeAPO(False, False, "未注入 · 内置 APO 实现文件"), True, False),
         (_FakeAPO(True, False, "已安装 · 尚无设备启用 APO 滤镜"), True, False),
         (_FakeAPO(True, True, "已就绪 · 当前前级增益 -6 dB"), False, True),
     ):

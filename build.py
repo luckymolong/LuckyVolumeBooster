@@ -123,14 +123,17 @@ def main() -> int:
         args += ["--add-data", f"{avatar}{os.pathsep}."]
     else:
         print("[!] 未找到 assets/avatar.jpg，标题栏将显示兜底图标")
-    ap_setup = ASSETS / "EqualizerAPO-x64-1.4.2.exe"
-    if ap_setup.is_file() and ap_setup.stat().st_size > 1_000_000:
-        args += ["--add-binary", f"{ap_setup}{os.pathsep}."]
-        print(f"[ok] 内置 Equalizer APO 安装包: {ap_setup.name}  "
-              f"({ap_setup.stat().st_size / 1024 / 1024:.1f} MB)")
+    # Equalizer APO 的「实现代码」：官方未修改的 APO DLL + 运行依赖 + 配置模板。
+    # 用 add-data（而非 add-binary）是为了当作普通资源原样复制，不做依赖分析。
+    apo_dir = ASSETS / "apo"
+    apo_dll = apo_dir / "EqualizerAPO.dll"
+    if apo_dll.is_file() and (apo_dir / "config" / "config.txt").is_file():
+        args += ["--add-data", f"{apo_dir}{os.pathsep}apo"]
+        size = sum(p.stat().st_size for p in apo_dir.rglob("*") if p.is_file())
+        print(f"[ok] 内置 Equalizer APO 实现: {len(list(apo_dir.rglob('*')))} 项  "
+              f"({size / 1024 / 1024:.1f} MB)")
     else:
-        print("[!] 未找到 assets/EqualizerAPO-x64-1.4.2.exe —— 一键安装将不可用")
-        print("    下载地址: https://sourceforge.net/projects/equalizerapo/files/1.4.2/")
+        print("[!] 未找到 assets/apo/EqualizerAPO.dll —— APO 注入功能将不可用")
     if icon:
         args += ["--icon", str(icon)]
     args.append(str(ROOT / "main.py"))

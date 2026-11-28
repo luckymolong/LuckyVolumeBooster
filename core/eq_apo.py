@@ -12,7 +12,7 @@ import shutil
 from pathlib import Path
 from typing import Optional, Tuple
 
-from core.apo_install import CANDIDATE_CONFIGS, enabled_devices
+from core.apo_embed import CANDIDATE_CONFIGS, enabled_devices
 
 BACKUP_SUFFIX = ".luckybooster.bak"
 PREAMP_RE = re.compile(r"^\s*Preamp\s*:\s*([-+]?\d+(?:\.\d+)?)\s*dB", re.I)
@@ -109,8 +109,8 @@ class EqualizerAPO:
     @property
     def status_text(self) -> str:
         if not self.installed:
-            return "未安装 · 内置官方安装包，一键装好即可突破 100% 上限"
+            return "未注入 · 内置 APO 实现文件，由本程序代码直接注册"
         if not enabled_devices():
-            return "已安装 · 尚无设备启用 APO 滤镜，前级增益不会生效"
+            return "已注册 · 还没有播放设备挂上 APO 滤镜"
         cur = self.read_preamp()
         return f"已就绪 · 当前前级增益 {cur:g} dB" if cur is not None else "已就绪 · 未设置前级增益"

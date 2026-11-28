@@ -14,12 +14,12 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication, QBoxLayout, QButtonGroup, QFileDialog, QFrame, QHBoxLayout,
-    QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
+    QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
     QPlainTextEdit, QProgressBar, QScrollArea, QSlider, QStackedWidget,
     QVBoxLayout, QWidget,
 )
 
-from core import apo_install
+from core import apo_embed
 from core.audio_core import AudioEngine, db_to_factor
 from core.eq_apo import DOWNLOAD_URL, EqualizerAPO
 from core.video_core import (
@@ -291,24 +291,23 @@ class ProbeWorker(QObject):
         self.done.emit(info, self.path)
 
 
-class APOInstallWorker(QObject):
-    """后台静默安装内置 Equalizer APO —— 需要等待 UAC + 安装器结束，不能占用 UI 线程。"""
+class APOWorker(QObject):
+    """后台执行 APO 注册 / 撤销 —— 需要等待 UAC + 提权进程结束，不能占用 UI 线程。"""
     status = Signal(str)
     done = Signal(bool, str)
 
-    def __init__(self, action: str = "install") -> None:
+    def __init__(self, action: str = "inject") -> None:
         super().__init__()
         self.action = action
 
     def run(self) -> None:
         try:
-            if self.action == "install":
-                ok, msg = apo_install.install(self.status.emit)
-            elif self.action == "selector":
-                self.status.emit("请在「设备选择器」里勾选播放设备，然后点确定…")
-                ok, msg = apo_install.open_device_selector()
+            if self.action == "inject":
+                ok, msg = apo_embed.inject(progress=self.status.emit)
+            elif self.action == "undo":
+                ok, msg = apo_embed.undo(progress=self.status.emit)
             else:
-                ok, msg = apo_install.open_bundle_folder()
+                ok, msg = True, apo_embed.implementation_info()
         except Exception as exc:  # noqa: BLE001
             ok, msg = False, f"操作失败：{exc}"
         self.done.emit(ok, msg)
@@ -362,7 +361,7 @@ class MainWindow(QMainWindow):
         self._probe_worker: ProbeWorker | None = None
         self._probe_seq = 0
         self._apo_thread: QThread | None = None
-        self._apo_worker: APOInstallWorker | None = None
+        self._apo_worker: APOWorker | None = None
         self._eq_alt_mode = "bundle"
         self._auto_out = True
         self._boosting = False
@@ -615,9 +614,13 @@ class MainWindow(QMainWindow):
         col.addWidget(self.eq_status)
         top.addLayout(col, 1)
         self.eq_link_btn = Button("官网", "ghost")
-        self.eq_link_btn.setToolTip("Equalizer APO 项目主页（安装包已随程序内置，无需前往）")
+        self.eq_link_btn.setToolTip("Equalizer APO 项目主页（实现文件已内置，无需前往）")
         self.eq_link_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(DOWNLOAD_URL)))
         top.addWidget(self.eq_link_btn)
+        self.eq_undo_btn = Button("卸载注册", "ghost")
+        self.eq_undo_btn.setToolTip("撤销本程序写入的 APO 注册，恢复设备原始音效设置")
+        self.eq_undo_btn.clicked.connect(self.undo_apo_registration)
+        top.addWidget(self.eq_undo_btn)
         lay.addLayout(top)
 
         line = QHBoxLayout()
@@ -650,18 +653,18 @@ class MainWindow(QMainWindow):
         self.eq_line_w.setLayout(line)
         lay.addWidget(self.eq_line_w)
 
-        # 安装 / 设备选择动作行：只有「不能直接调前级」时才出现
+        # 注册动作行：只有「APO 还没挂到播放设备上」时才出现
         self.eq_action_row = QWidget()
         arow = QHBoxLayout(self.eq_action_row)
         arow.setContentsMargins(0, 0, 0, 0)
         arow.setSpacing(10)
-        self.eq_install_btn = Button("一键安装 Equalizer APO", "primary")
-        self.eq_install_btn.setToolTip("安装包已内置在程序里，无需另行下载")
+        self.eq_install_btn = Button("注入内置 APO 实现", "primary")
+        self.eq_install_btn.setToolTip("用程序自带的 APO DLL 直接写注册表，无需安装向导")
         self.eq_install_btn.clicked.connect(self.install_eq_apo)
         arow.addWidget(self.eq_install_btn, 1)
-        self.eq_alt_btn = Button("手动安装", "ghost")
+        self.eq_alt_btn = Button("实现详情", "ghost")
         self.eq_alt_btn.setFixedWidth(96)
-        self.eq_alt_btn.setToolTip("把内置安装包解到临时目录并在资源管理器中选中")
+        self.eq_alt_btn.setToolTip("查看内置的官方实现文件与将要挂载的播放设备")
         self.eq_alt_btn.clicked.connect(self.open_apo_bundle)
         arow.addWidget(self.eq_alt_btn)
         lay.addWidget(self.eq_action_row)
@@ -674,44 +677,46 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------- EQ 卡片状态机
     def _sync_eq_state(self) -> None:
-        """三种状态：未安装 / 已安装但无设备启用 / 已就绪。"""
+        """三种状态：未注入 / 已注册但无设备挂载 / 已就绪。"""
         if not hasattr(self, "eq_action_row"):
             return
-        installed = self.eqapo.installed
+        installed = apo_embed.is_installed()
         ready = self.eqapo.ready
-        self.eq_status.setText(self.eqapo.status_text)
+        self.eq_status.setText(apo_embed.status_summary())
         self.eq_line_w.setVisible(ready)
         self.eq_action_row.setVisible(not ready)
+        self.eq_undo_btn.setVisible(installed)
         if ready:
             self.eq_explain.setText(
-                "Equalizer APO 工作在音频驱动层，可对最终输出做真正的数字前级放大，不受 100% 上限约束。"
-                "本工具只改 config.txt 且自动备份原文件，「还原」即可复位。"
+                "APO 实现文件内置在本程序里，注册与设备挂载由本程序代码直接完成。"
+                "这里改的是 config.txt 的 Preamp 行，Equalizer APO 会自动热重载；"
+                "「还原」复位配置，「卸载注册」恢复系统原始音效。"
             )
             return
         if not installed:
-            size = apo_install.bundle_size_mb()
-            tag = f"内置官方安装包 {size:.1f} MB" if size else "内置安装包缺失"
-            self.eq_install_btn.setText("一键安装 Equalizer APO")
+            size = apo_embed.payload_size_mb()
+            tag = f"内置实现 {size:.1f} MB（APO DLL + 依赖）" if size else "内置实现缺失"
+            self.eq_install_btn.setText("注入内置 APO 实现")
             self.eq_install_btn.setEnabled(True)
-            self.eq_alt_btn.setText("手动安装")
+            self.eq_alt_btn.setText("实现详情")
             self.eq_alt_btn.setEnabled(True)
-            self._eq_alt_mode = "bundle"
+            self._eq_alt_mode = "info"
             self.eq_explain.setText(
-                f"上方按钮会直接从程序里解出官方安装包（{tag}）并静默安装，"
-                "只需在「用户账户控制」窗口点一次“是”，不用再去官网下载。"
-                "安装完成后需要重启电脑，音频驱动才会挂上滤波器。"
+                f"程序自带 Equalizer APO 的官方实现文件（{tag}），不是安装包。"
+                "点上方按钮后，本程序会用自身代码直接写 COM 组件注册与播放设备的音效挂载，"
+                "只需在「用户账户控制」窗口点一次“是”，无需下载、无需安装向导。"
+                "重启电脑后驱动才会挂上滤波器。"
             )
             return
-        # 已安装但没有设备启用
-        self.eq_install_btn.setText("打开设备选择器")
+        # 已注册但没有设备挂载
+        self.eq_install_btn.setText("重新注入")
         self.eq_install_btn.setEnabled(True)
-        self.eq_alt_btn.setText("重新安装")
+        self.eq_alt_btn.setText("实现详情")
         self.eq_alt_btn.setEnabled(True)
-        self._eq_alt_mode = "install"
+        self._eq_alt_mode = "info"
         self.eq_explain.setText(
-            "驱动已装好，但还没有音频设备挂上 APO 滤镜，所以前级增益不会生效。"
-            "点「打开设备选择器」，勾选你的扬声器 / 耳机（可勾「Troubleshooting options」里的全部），"
-            "确定后重启电脑即可。"
+            "APO 组件已注册，但还没有播放设备挂上滤镜，前级增益不会生效。"
+            "点「重新注入」，本程序会为所有在用的扬声器 / 耳机重新写入注册项，重启电脑即可。"
         )
 
     # ---------------------------------------------------------- 页 2 窗口选择
@@ -956,7 +961,7 @@ class MainWindow(QMainWindow):
             "枚举桌面窗口并自动关联对应进程（含子进程音频）的音量",
             "单独列出并增强无窗口的后台发声程序",
             "视频 / 音频文件 dB 增益、自动归一化、防削波限幅、画面无损导出",
-            "内置 Equalizer APO 官方安装包，一键装好驱动层前级放大，实现真正的 100% 以上全局增益",
+            "内置 Equalizer APO 官方实现 DLL，由本程序代码直接注册到驱动层，实现真正的 100% 以上全局增益",
         ):
             row = QHBoxLayout()
             dot = make_label("·", "dot")
@@ -978,8 +983,8 @@ class MainWindow(QMainWindow):
             "任何用户态软件都无法单靠 API 把某个窗口推到 200%。本工具因此提供三条真实可行的路径：\n"
             "① 会话级相对增益 + 系统主音量拉满（无需额外安装，听感提升最直接）；\n"
             "② 文件级 DSP 放大（ffmpeg volume + alimiter，可任意 +dB，导出后在任何设备都生效）；\n"
-            "③ Equalizer APO 驱动层 Preamp（全局真·超频，安装包已内置在程序里、一键静默安装，"
-            "本工具自动写配置并备份；装完需重启一次）。",
+            "③ Equalizer APO 驱动层 Preamp（全局真·超频，APO DLL 已内置在程序里，"
+            "由本程序代码直接写 COM 注册与设备挂载，无需安装向导；本工具自动写配置并备份）。",
             "hint",
         )
         txt.setWordWrap(True)
@@ -1390,18 +1395,31 @@ class MainWindow(QMainWindow):
 
     # ================================================================ EQ APO
     def install_eq_apo(self) -> None:
-        """主按钮：未安装→静默安装；已安装但无设备→打开设备选择器。"""
-        if self.eqapo.installed and not self.eqapo.ready:
-            self._start_apo_action("selector", "打开设备选择器")
-        else:
-            self._start_apo_action("install", "一键安装")
+        """主按钮：用内置实现文件 + 本程序代码直接注册 APO 并挂载播放设备。"""
+        self._start_apo_action("inject", "注入")
+
+    def undo_apo_registration(self) -> None:
+        """卸载：恢复设备原始音效注册，移除本程序写的 COM 组件。"""
+        ret = QMessageBox.question(
+            self, "卸载 APO 注册",
+            "将撤销本程序写入的 APO 组件注册，并把播放设备还原到注入前的音效设置。\n"
+            "内置的 DLL 文件会保留，之后可随时重新注入。确定继续吗？",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        )
+        if ret == QMessageBox.Yes:
+            self._start_apo_action("undo", "卸载")
 
     def open_apo_bundle(self) -> None:
-        """次按钮：手动安装（解出内置安装包）/ 重新安装。"""
-        if self._eq_alt_mode == "install":
-            self._start_apo_action("install", "重新安装")
-        else:
-            self._start_apo_action("bundle", "手动安装")
+        """次按钮：显示内置实现文件与将要挂载的播放设备。"""
+        devices = apo_embed.list_render_devices()
+        lines = [apo_embed.implementation_info(), "", "播放设备（在用设备会被挂载）："]
+        for d in devices:
+            mark = "✓" if d["apo"] else "·"
+            state = "在用" if d["state"] == 1 else "未在用"
+            lines.append(f"  {mark} {d['name'][:36]}  [{state}]")
+        if not devices:
+            lines.append("  （没有检测到播放设备）")
+        QMessageBox.information(self, "内置 APO 实现", "\n".join(lines))
 
     def _start_apo_action(self, action: str, label: str) -> None:
         if self._apo_thread is not None:
@@ -1409,10 +1427,11 @@ class MainWindow(QMainWindow):
             return
         self.eq_install_btn.setEnabled(False)
         self.eq_alt_btn.setEnabled(False)
+        self.eq_undo_btn.setEnabled(False)
         self.eq_install_btn.setText(f"{label}中…")
         self.eq_status.setText(f"{label}中，请稍候…")
         self._apo_thread = QThread(self)
-        self._apo_worker = APOInstallWorker(action)
+        self._apo_worker = APOWorker(action)
         self._apo_worker.moveToThread(self._apo_thread)
         self._apo_thread.started.connect(self._apo_worker.run)
         self._apo_worker.status.connect(self.eq_status.setText)
@@ -1424,16 +1443,17 @@ class MainWindow(QMainWindow):
     def on_apo_done(self, ok: bool, msg: str) -> None:
         self._apo_thread = None
         self._apo_worker = None
-        # 重新探测：安装后 config.txt 与注册表都可能刚出现
+        # 重新探测：注入 / 卸载后注册表与 config.txt 都可能刚变化
         self.eqapo = EqualizerAPO()
         self._sync_eq_state()
         self.eq_install_btn.setEnabled(True)
         self.eq_alt_btn.setEnabled(True)
+        self.eq_undo_btn.setEnabled(True)
         self.toast(msg, ok)
 
     def apply_eq_preamp(self) -> None:
         if not self.eqapo.ready:
-            self.toast("请先装好 Equalizer APO 并启用音频设备", ok=False)
+            self.toast("请先注入内置 APO 实现并重启电脑", ok=False)
             self._sync_eq_state()
             return
         db = self.eq_slider.value()
